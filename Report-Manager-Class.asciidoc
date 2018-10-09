@@ -1,0 +1,291 @@
+package framework.reporting;
+
+import java.io.File;
+import java.io.IOException;
+
+import org.apache.commons.io.FileUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.LoggerContext;
+
+import framework.driver.common.RunEnvironment;
+import framework.reporting.model.test_set.ExecutionStateManager;
+
+/**
+ * This class is core to managing the reporting functionality of the framework.
+ * A call to ReportManager.initialize() should be made before any other
+ * reporting methods could be called
+ * 
+ * @author 
+ *
+ */
+public class ReportManager {
+
+	private String reportFolderPath;
+
+	private String screenshotsFolderPath;
+
+	private boolean isBlankReporter = false;
+
+	public static final String REPORT_MARKER = "REPORT_ENTRY_";
+
+	public static final String LOG4J_CONFIG_FILE_NAME = "log4j2_framework.xml";
+
+	private static final String SCREENSHOTS_FOLDER_NAME = "Screenshots";
+
+	private boolean isInitialized = false;
+
+	private RuntimeReporter runtimeReporter;
+
+	private TestSuiteReporter suiteReporter;
+
+	public static String DEBUG_LOG_FILE_NAME = "debugFile.log";
+
+	/**
+	 * These constants determine the level of the result statements. They only
+	 * apply to the end report and not to the logs. Setting a reporting or
+	 * screenshot level means that all report statements for ResultLevel lesser
+	 * or equal to that level will be acknowledged. Set the Reporting or
+	 * Screenshot level to None to block all reports or screenshots
+	 * respectively. Set the Reporting or Screenshot level to All to allow all
+	 * reports or screenshots respectively.
+	 *
+	 */
+	public enum ResultLevel {
+		ALL, TRACE, SKIP, C_FAIL, INFO, PASS, WARNING, FAIL, NONE;
+		public static ResultLevel fromString(String value) {
+			for (ResultLevel each : ResultLevel.values()) {
+				if (each.name().equalsIgnoreCase(value)) {
+					return each;
+				}
+			}
+			return null;
+		}
+
+		/**
+		 * Get the log4j logger level corresponding to framework ResultLevel.
+		 * This can be used to make log4j log calls for report statements.
+		 * 
+		 * @param rl
+		 * @return
+		 */
+		public static org.apache.logging.log4j.Level getLoggerLevel(ResultLevel rl) {
+			org.apache.logging.log4j.Level toReturn = org.apache.logging.log4j.Level.INFO;
+			switch (rl) {
+			case FAIL:
+				toReturn = org.apache.logging.log4j.Level.ERROR;
+				break;
+			case INFO:
+				toReturn = org.apache.logging.log4j.Level.INFO;
+				break;
+			case PASS:
+				toReturn = org.apache.logging.log4j.Level.INFO;
+				break;
+			case SKIP:
+				toReturn = org.apache.logging.log4j.Level.INFO;
+				break;
+			case C_FAIL:
+				toReturn = org.apache.logging.log4j.Level.WARN;
+				break;
+			case WARNING:
+				toReturn = org.apache.logging.log4j.Level.WARN;
+				break;
+			case TRACE:
+				toReturn = org.apache.logging.log4j.Level.TRACE;
+				break;
+			default:
+				toReturn = org.apache.logging.log4j.Level.INFO;
+				break;
+			}
+			return toReturn;
+		}
+	}
+
+	/**
+	 * This constructor can be called to support blank reporting
+	 */
+	private ReportManager() {
+	}
+
+	/**
+	 * This is responsible for creating Thread Local instances of the Report
+	 * Manager class
+	 */
+	private static final ThreadLocal<ReportManager> reportManagers = new ThreadLocal<ReportManager>() {
+		@Override
+		protected ReportManager initialValue() {
+			return new ReportManager();
+		}
+	};
+
+	/**
+	 * Calling this method before any other reporting method is Mandatory. This
+	 * method reads the RESULT_FOLDER from the given env, if the given location
+	 * does not exist a new one is created and if the given location already
+	 * exists it is deleted and a new one is created. This method also
+	 * initializes the {@link Logger}. This method initializes an instance of
+	 * the {@link ExecutionStateManager} and assigns it to a new instance of
+	 * {@link PrimaryRuntimeReporter} which is later used to report results
+	 * during execution. This method also add all the custom reporters link
+	 * EXCEL, XML to a list and pass this list over to the
+	 * {@link PrimaryRuntimeReporter} to disperse logging calls to each of them
+	 * 
+	 * @param env
+	 *            A {@link RunEnvironment} object
+	 * @throws Exception
+	 * @throws ReportingException
+	 */
+	private static ReportManager getInstance() {
+		ReportManager instance = reportManagers.get();
+		if (!instance.isInitialized) {
+			RunEnvironment env;
+			try {
+				env = RunEnvironment.getInstance();
+				instance.initialize(env);
+				instance.isInitialized = true;
+			} catch (Exception e) {
+				instance.isBlankReporter = true;
+				System.err.println("Unable to initialize ReportManager properly, initializing Blank Report Manager. "
+						+ e.getMessage());
+			}
+
+		}
+		return instance;
+	}
+
+	public static RuntimeReporter getRuntimeReporter() {
+		ReportManager rm = getInstance();
+		if (rm.runtimeReporter == null) {
+			rm.runtimeReporter = new RuntimeReporter(rm);
+		}
+		return rm.runtimeReporter;
+	}
+
+	public static TestSuiteReporter getSuiteReporter() {
+		ReportManager rm = getInstance();
+		if (rm.suiteReporter == null) {
+			rm.suiteReporter = new TestSuiteReporter(rm);
+		}
+		return rm.suiteReporter;
+	}
+
+	/**
+	 * Initialize a ReportManager instance from the RunEnvironment instance
+	 * containing the required details. This method will be called once per
+	 * Thread.
+	 * 
+	 * @throws IOException
+	 */
+	private void initialize(RunEnvironment env) throws IOException {
+		initializeReportFolder(env);
+		env.updateResultFolderPath(reportFolderPath);
+		// This is required for asynchronous logging
+		System.setProperty("Log4jContextSelector", "org.apache.logging.log4j.core.async.AsyncLoggerContextSelector");
+		// Following code will change the logger config to the framework
+		// specified configuration
+		String log4jConfigFile = RunEnvironment.getAbsoluteFileOrDirectoryPath(LOG4J_CONFIG_FILE_NAME, true);
+		LoggerContext context = (org.apache.logging.log4j.core.LoggerContext) LogManager.getContext(false);
+		context.setConfigLocation(new File(log4jConfigFile).toURI());
+	}
+
+	/**
+	 * Call this method to create the report folder If the folder path does not
+	 * exist, the path is created. If the folder exists, but is empty, then
+	 * report files are directly added to it. If the folder exists, but is not
+	 * empty, a new report folder is created inside it for this report. Absolute
+	 * and relative paths are accepted. If the given relative path is not found
+	 * in the classpath, then the report will most probably be created in the
+	 * default folder of the project.
+	 * 
+	 * @param givenPath
+	 * @return
+	 * @throws IOException
+	 */
+	private void initializeReportFolder(RunEnvironment env) throws IOException {
+		String givenPath = env.getResultFolder();
+		String path = RunEnvironment.getAbsoluteFileOrDirectoryPath(givenPath).trim();
+		// If not asked to overwrite result folder, then we can create a custom
+		// result folder name. If asked to overwrite that means the same name as
+		// given in the run config file should be used
+		if (!env.overwriteResultsFolder()) {
+			String reportFolderSuffix = "";
+			String suffixFileName = null;
+			if (env.getTestScriptPath() != null) {
+				suffixFileName = new File(env.getTestScriptPath()).getName();
+			} else if (env.getTestSuitePath() != null) {
+				suffixFileName = new File(env.getTestSuitePath()).getName();
+			}
+			if (suffixFileName != null) {
+				int extIndex = suffixFileName.lastIndexOf(".");
+				suffixFileName = suffixFileName.substring(0, extIndex > -1 ? extIndex : suffixFileName.length());
+				int maxScriptNameLenEven = 30;
+				//Commented the below code to avoid the results folder name mismatch with featurefile.
+				/*if (suffixFileName.length() > maxScriptNameLenEven) {
+					// Truncate the script name to 20 chars
+					String tempSN = suffixFileName.substring(0, maxScriptNameLenEven / 2) + "_";
+					tempSN = tempSN + suffixFileName.substring(suffixFileName.length() - maxScriptNameLenEven / 2,
+							suffixFileName.length());
+					suffixFileName = tempSN;
+				}*/
+				reportFolderSuffix = suffixFileName;
+				while (path.endsWith("/") || path.endsWith("\\")) {
+					path = path.substring(0, path.length() - 1);
+				}
+				path = path + "_" + reportFolderSuffix;
+			}
+		}
+		while (path.endsWith("/") || path.endsWith("\\")) {
+			path = path.substring(0, path.length() - 1);
+		}
+		File reportsFolderFileObject = new File(path);
+		if (reportsFolderFileObject.exists()) {
+			// If not asked to overwrite, create a new folder with a suffix
+			if (!env.overwriteResultsFolder()) {
+				if (reportsFolderFileObject.list().length > 0) {
+					// The report folder contains some existing files, create a
+					// new folder for reports
+					String reportFolderName, reportFolderParentPath;
+					reportFolderName = reportsFolderFileObject.getName();
+					reportFolderParentPath = reportsFolderFileObject.getParent();
+					int seq = 0;
+					while (reportsFolderFileObject.exists()) {
+						path = reportFolderParentPath + "\\" + reportFolderName + "_" + (++seq);
+						reportsFolderFileObject = new File(path);
+					}
+				}
+			} else {
+				FileUtils.deleteDirectory(reportsFolderFileObject);
+			}
+		}
+		try {
+			reportsFolderFileObject.mkdirs();
+			screenshotsFolderPath = reportsFolderFileObject.getAbsolutePath() + "\\" + SCREENSHOTS_FOLDER_NAME;
+			File screenshotsFolderFileObject = new File(screenshotsFolderPath);
+			screenshotsFolderFileObject.mkdir();
+		} catch (Exception e) {
+			throw new IOException("Error occurred while creating the results folder." + e.getMessage());
+		}
+		reportFolderPath = reportsFolderFileObject.getAbsolutePath();
+	}
+
+	String getDebugLogFilePath() {
+		return reportFolderPath + File.separator + DEBUG_LOG_FILE_NAME;
+	}
+
+	String getReportFolderPath() {
+		return reportFolderPath;
+	}
+
+	String getScreenshotsFolderPath() {
+		return screenshotsFolderPath;
+	}
+
+	String getRelativeScreenshotsFolderPath() {
+		return SCREENSHOTS_FOLDER_NAME;
+	}
+
+	boolean isBlankReporter() {
+		return isBlankReporter;
+	}
+
+}
