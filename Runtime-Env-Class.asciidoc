@@ -35,7 +35,7 @@ import framework.user_interface.WebDriverFactory;
  * A class representing the run-time settings used by the framework for
  * execution of test cases
  * 
- * @author Lavneesh Chandna
+ * @author 
  *
  */
 public class RunEnvironment {
